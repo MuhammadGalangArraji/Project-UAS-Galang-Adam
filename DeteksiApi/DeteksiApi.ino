@@ -1,13 +1,15 @@
 
 /*
-  Sistem Deteksi Kebakaran IoT
-  ESP32 + Flame Sensor + MQ-2
-  Relay (Kipas) + Buzzer + Telegram
+  Sistem Deteksi Kebakaran IoT (3 level: AMAN / WASPADA / BAHAYA)
+  ESP32 + Flame Sensor + MQ-2 (asap) + Relay (Kipas) + Buzzer + Telegram
+  Library: UniversalTelegramBot (Brian Lough), ArduinoJson
 
-  Level kondisi:
-  AMAN    : tidak ada asap dan api
-  WASPADA : asap terdeteksi, belum ada api
-  BAHAYA  : api terdeteksi
+  Konsep level:
+   AMAN    : tidak ada asap, tidak ada api
+   WASPADA : asap melewati ambang, belum ada api
+             buzzer putus-putus, kipas buang asap
+   BAHAYA  : api terdeteksi (dengan/tanpa asap)
+             buzzer menyala terus, kipas aktif
 */
 
 #include <WiFi.h>
@@ -15,31 +17,31 @@
 #include <UniversalTelegramBot.h>
 #include "secrets.h"
 
-// ====== KONEKSI TELEGRAM ======
-WiFiClientSecure client;
-UniversalTelegramBot bot(BOT_TOKEN, client);
-
-// ====== PIN PERANGKAT ======
+// ====== PIN ======
 const int PIN_FLAME  = 34;
 const int PIN_MQ2    = 35;
 const int PIN_RELAY  = 26;
 const int PIN_BUZZER = 15;
 
-// ====== PENGATURAN SISTEM ======
+// ====== PENGATURAN ======
 const bool RELAY_ACTIVE_LOW = true;
 
 const int ASAP_ON  = 1500;
 const int ASAP_OFF = 1200;
 
 const unsigned long WARMUP_MS = 60000;
+const unsigned long NOTIF_INTERVAL = 15000;
 const unsigned long POLL_INTERVAL = 1500;
 
-// ====== LEVEL DETEKSI ======
 enum Level {
   AMAN,
   WASPADA,
   BAHAYA
 };
+
+// ====== KONEKSI TELEGRAM ======
+WiFiClientSecure client;
+UniversalTelegramBot bot(BOT_TOKEN, client);
 
 // ====== VARIABEL SISTEM ======
 Level levelSekarang = AMAN;
@@ -47,13 +49,42 @@ Level levelSekarang = AMAN;
 bool asapTinggi = false;
 bool kipasAuto = true;
 bool buzzerMute = false;
-bool beepState = false;
 
 int nilaiAsap = 0;
 
-unsigned long waktuMulai = 0;
+unsigned long lastNotif = 0;
 unsigned long lastPoll = 0;
 unsigned long lastBeep = 0;
+unsigned long lastLog = 0;
+
+bool beepState = false;
+
+// ====== KENDALI PERANGKAT ======
+void setKipas(bool on) {
+  digitalWrite(PIN_RELAY, RELAY_ACTIVE_LOW ? !on : on);
+}
+
+void setBuzzer(bool on) {
+  digitalWrite(PIN_BUZZER, (on && !buzzerMute) ? HIGH : LOW);
+}
+
+// ====== MENGIRIM TELEGRAM ======
+void kirim(const String& pesan) {
+  bot.sendMessage(CHAT_ID, pesan, "");
+}
+
+// ====== NAMA KONDISI ======
+String namaLevel(Level l) {
+  if (l == BAHAYA) {
+    return "BAHAYA";
+  }
+
+  if (l == WASPADA) {
+    return "WASPADA";
+  }
+
+  return "AMAN";
+}
 
 // ====== MEMBACA SENSOR ASAP ======
 int bacaAsap() {
@@ -67,193 +98,69 @@ int bacaAsap() {
   return total / 10;
 }
 
-// ====== MENENTUKAN LEVEL DETEKSI ======
-Level deteksiKondisi() {
-  bool apiTerdeteksi = (digitalRead(PIN_FLAME) == LOW);
+// ====== MEMPROSES PESAN TELEGRAM ======
+void handlePesan(int jumlah) {
+  for (int i = 0; i < jumlah; i++) {
 
-  nilaiAsap = bacaAsap();
-
-  if (nilaiAsap >= ASAP_ON) {
-    asapTinggi = true;
-  }
-  else if (nilaiAsap <= ASAP_OFF) {
-    asapTinggi = false;
-  }
-
-  if (apiTerdeteksi) {
-    return BAHAYA;
-  }
-
-  if (asapTinggi) {
-    return WASPADA;
-  }
-
-  return AMAN;
-}
-
-// ====== NAMA KONDISI ======
-String namaLevel(Level level) {
-  if (level == AMAN) {
-    return "AMAN";
-  }
-  else if (level == WASPADA) {
-    return "WASPADA";
-  }
-
-  return "BAHAYA";
-}
-
-// ====== KENDALI KIPAS ======
-void setKipas(bool on) {
-  if (RELAY_ACTIVE_LOW) {
-    digitalWrite(PIN_RELAY, on ? LOW : HIGH);
-  }
-  else {
-    digitalWrite(PIN_RELAY, on ? HIGH : LOW);
-  }
-}
-
-// ====== KENDALI BUZZER ======
-void setBuzzer(bool on) {
-  digitalWrite(PIN_BUZZER, (on && !buzzerMute) ? HIGH : LOW);
-}
-
-// ====== OTOMATISASI PERANGKAT ======
-void kontrolPerangkat() {
-  if (kipasAuto) {
-    setKipas(levelSekarang != AMAN);
-  }
-
-  if (levelSekarang == BAHAYA) {
-    beepState = true;
-    setBuzzer(true);
-  }
-  else if (levelSekarang == WASPADA) {
-    if (millis() - lastBeep >= 500) {
-      lastBeep = millis();
-      beepState = !beepState;
-    }
-
-    setBuzzer(beepState);
-  }
-  else {
-    beepState = false;
-    setBuzzer(false);
-  }
-}
-
-// ====== MENGIRIM PESAN TELEGRAM ======
-void kirimTelegram(String pesan) {
-  if (WiFi.status() == WL_CONNECTED) {
-    bot.sendMessage(CHAT_ID, pesan, "");
-  }
-}
-
-// ====== MENAMPILKAN STATUS SISTEM ======
-String buatPesanStatus() {
-  String pesan = "STATUS SISTEM DETEKSI KEBAKARAN\n\n";
-
-  pesan += "Kondisi: ";
-  pesan += namaLevel(levelSekarang);
-
-  pesan += "\nNilai asap: ";
-  pesan += String(nilaiAsap);
-
-  pesan += "\nKipas: ";
-  if (kipasAuto) {
-    pesan += "Mode otomatis";
-  }
-  else {
-    pesan += "Mode manual";
-  }
-
-  pesan += "\nBuzzer: ";
-  pesan += buzzerMute ? "Mute" : "Aktif";
-
-  return pesan;
-}
-
-// ====== MEMPROSES PERINTAH TELEGRAM ======
-void handleNewMessages(int jumlahPesan) {
-  for (int i = 0; i < jumlahPesan; i++) {
-
-    // Hanya menerima perintah dari pemilik Chat ID
-    if (bot.messages[i].chat_id != String(CHAT_ID)) {
+    if (String(bot.messages[i].chat_id) != CHAT_ID) {
       continue;
     }
 
-    String pesan = bot.messages[i].text;
-    String jawaban = "";
+    String teks = bot.messages[i].text;
 
-    if (pesan == "/start") {
-      jawaban =
-        "SISTEM DETEKSI KEBAKARAN\n\n"
-        "Daftar perintah:\n"
-        "/status - Cek kondisi sistem\n"
-        "/kipas_on - Nyalakan kipas\n"
-        "/kipas_off - Matikan kipas\n"
-        "/auto - Aktifkan mode otomatis\n"
-        "/mute - Matikan suara buzzer\n"
-        "/unmute - Aktifkan suara buzzer";
+    if (teks == "/start") {
+      kirim(
+        "Perintah:\n"
+        "/status - cek kondisi\n"
+        "/kipas_on - kipas ON (manual)\n"
+        "/kipas_off - kipas OFF (manual)\n"
+        "/auto - mode otomatis\n"
+        "/mute - matikan suara buzzer\n"
+        "/unmute - nyalakan suara buzzer"
+      );
     }
 
-    else if (pesan == "/status") {
-      jawaban = buatPesanStatus();
+    else if (teks == "/status") {
+      kirim(
+        "Level: " + namaLevel(levelSekarang) +
+        "\nNilai asap: " + String(nilaiAsap) +
+        "\nApi: " +
+        (digitalRead(PIN_FLAME) == LOW ? "TERDETEKSI" : "tidak ada") +
+        "\nMode kipas: " +
+        (kipasAuto ? "otomatis" : "manual") +
+        "\nBuzzer: " +
+        (buzzerMute ? "mute" : "aktif")
+      );
     }
 
-    else if (pesan == "/kipas_on") {
+    else if (teks == "/kipas_on") {
       kipasAuto = false;
       setKipas(true);
-      jawaban = "Kipas dinyalakan secara manual.";
+      kirim("Kipas ON (manual)");
     }
 
-    else if (pesan == "/kipas_off") {
+    else if (teks == "/kipas_off") {
       kipasAuto = false;
       setKipas(false);
-      jawaban = "Kipas dimatikan secara manual.";
+      kirim("Kipas OFF (manual)");
     }
 
-    else if (pesan == "/auto") {
+    else if (teks == "/auto") {
       kipasAuto = true;
-      kontrolPerangkat();
-      jawaban = "Mode kipas otomatis diaktifkan.";
+      kirim("Mode kipas otomatis aktif");
     }
 
-    else if (pesan == "/mute") {
+    else if (teks == "/mute") {
       buzzerMute = true;
       setBuzzer(false);
-      jawaban = "Buzzer berhasil dimatikan suaranya.";
+      kirim("Buzzer di-mute");
     }
 
-    else if (pesan == "/unmute") {
+    else if (teks == "/unmute") {
       buzzerMute = false;
-      kontrolPerangkat();
-      jawaban = "Suara buzzer diaktifkan kembali.";
+      kirim("Buzzer aktif kembali");
     }
-
-    else {
-      jawaban = "Perintah tidak dikenal. Ketik /start untuk melihat daftar perintah.";
-    }
-
-    bot.sendMessage(CHAT_ID, jawaban, "");
   }
-}
-
-// ====== KONEKSI WIFI ======
-void koneksiWiFi() {
-  Serial.print("Menghubungkan ke WiFi");
-
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
-
-  Serial.println();
-  Serial.println("WiFi berhasil terhubung.");
-  Serial.print("IP ESP32: ");
-  Serial.println(WiFi.localIP());
 }
 
 // ====== INISIALISASI ======
@@ -266,59 +173,149 @@ void setup() {
 
   analogSetPinAttenuation(PIN_MQ2, ADC_11db);
 
-  digitalWrite(PIN_BUZZER, LOW);
-  digitalWrite(PIN_RELAY, RELAY_ACTIVE_LOW ? HIGH : LOW);
+  setKipas(false);
+  setBuzzer(false);
 
-  waktuMulai = millis();
-
-  Serial.println("Sistem Deteksi Kebakaran IoT");
-  Serial.println("Inisialisasi perangkat selesai.");
-
-  koneksiWiFi();
-
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   client.setInsecure();
 
-  kirimTelegram(
-    "Sistem Deteksi Kebakaran berhasil terhubung ke WiFi."
+  Serial.print("Menghubungkan WiFi");
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println("\nWiFi terhubung");
+
+  kirim(
+    "Sistem deteksi kebakaran ONLINE. "
+    "Sensor asap pemanasan 60 detik. "
+    "Ketik /start untuk perintah."
   );
 }
 
 // ====== PROGRAM UTAMA ======
 void loop() {
-  if (millis() - waktuMulai < WARMUP_MS) {
-    Serial.println("Sensor MQ-2 sedang pemanasan...");
-    delay(1000);
-    return;
-  }
+  unsigned long now = millis();
 
-  levelSekarang = deteksiKondisi();
+  // --- Baca sensor ---
+  nilaiAsap = bacaAsap();
 
-  kontrolPerangkat();
+  bool warmup = (now < WARMUP_MS);
 
-  Serial.print("Nilai Asap: ");
-  Serial.print(nilaiAsap);
+  if (!warmup) {
+    if (nilaiAsap >= ASAP_ON) {
+      asapTinggi = true;
+    }
 
-  Serial.print(" | Kondisi: ");
-  Serial.println(namaLevel(levelSekarang));
-
-  // Memeriksa pesan Telegram secara berkala
-  if (WiFi.status() == WL_CONNECTED &&
-      millis() - lastPoll >= POLL_INTERVAL) {
-
-    lastPoll = millis();
-
-    int jumlahPesan = bot.getUpdates(
-      bot.last_message_received + 1
-    );
-
-    while (jumlahPesan > 0) {
-      handleNewMessages(jumlahPesan);
-
-      jumlahPesan = bot.getUpdates(
-        bot.last_message_received + 1
-      );
+    if (nilaiAsap <= ASAP_OFF) {
+      asapTinggi = false;
     }
   }
 
-  delay(500);
+  bool api = (digitalRead(PIN_FLAME) == LOW);
+
+  // --- Tentukan level ---
+  Level baru = AMAN;
+
+  if (api) {
+    baru = BAHAYA;
+  }
+  else if (asapTinggi) {
+    baru = WASPADA;
+  }
+
+  // --- Notifikasi perubahan kondisi ---
+  if (baru != levelSekarang) {
+
+    if (baru == BAHAYA) {
+      kirim(
+        "BAHAYA! Api terdeteksi!\n"
+        "Nilai asap: " + String(nilaiAsap) +
+        "\nBuzzer & kipas aktif."
+      );
+    }
+
+    else if (baru == WASPADA) {
+      kirim(
+        "WASPADA: asap terdeteksi (nilai " +
+        String(nilaiAsap) +
+        "). Belum ada api. Kipas buang asap aktif."
+      );
+    }
+
+    else {
+      kirim("Kondisi kembali AMAN.");
+    }
+
+    lastNotif = now;
+  }
+
+  // --- Pengingat berkala saat BAHAYA ---
+  else if (baru == BAHAYA &&
+           now - lastNotif > NOTIF_INTERVAL) {
+
+    kirim("MASIH BAHAYA! Api masih terdeteksi.");
+    lastNotif = now;
+  }
+
+  levelSekarang = baru;
+
+  // --- Kendali buzzer ---
+  if (levelSekarang == BAHAYA) {
+    setBuzzer(true);
+  }
+
+  else if (levelSekarang == WASPADA) {
+    if (now - lastBeep > (beepState ? 200UL : 800UL)) {
+      beepState = !beepState;
+      lastBeep = now;
+    }
+
+    setBuzzer(beepState);
+  }
+
+  else {
+    setBuzzer(false);
+    beepState = false;
+  }
+
+  // --- Kendali kipas ---
+  if (kipasAuto) {
+    setKipas(levelSekarang != AMAN);
+  }
+
+  // --- Monitoring Serial ---
+  if (now - lastLog > 1000) {
+    Serial.printf(
+      "Asap=%d | Api=%d | Level=%s%s\n",
+      nilaiAsap,
+      api,
+      namaLevel(levelSekarang).c_str(),
+      warmup ? " (pemanasan)" : ""
+    );
+
+    lastLog = now;
+  }
+
+  // --- Memeriksa pesan Telegram ---
+  if (now - lastPoll > POLL_INTERVAL) {
+
+    int n = 0;
+
+    if (WiFi.status() == WL_CONNECTED) {
+      n = bot.getUpdates(bot.last_message_received + 1);
+    }
+
+    while (n) {
+      handlePesan(n);
+
+      n = bot.getUpdates(
+        bot.last_message_received + 1
+      );
+    }
+
+    lastPoll = millis();
+  }
 }

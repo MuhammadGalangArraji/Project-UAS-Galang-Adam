@@ -4,7 +4,7 @@
   ESP32 + Flame Sensor + MQ-2
   Relay (Kipas) + Buzzer + Telegram
 
-  Tiga level kondisi:
+  Level kondisi:
   AMAN    : tidak ada asap dan api
   WASPADA : asap terdeteksi, belum ada api
   BAHAYA  : api terdeteksi
@@ -13,10 +13,11 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <UniversalTelegramBot.h>
+#include "secrets.h"
 
-// ====== KONFIGURASI WIFI DAN TELEGRAM ======
-// Kredensial asli akan disimpan secara lokal,
-// tidak dimasukkan ke repository publik.
+// ====== KONEKSI TELEGRAM ======
+WiFiClientSecure client;
+UniversalTelegramBot bot(BOT_TOKEN, client);
 
 // ====== PIN PERANGKAT ======
 const int PIN_FLAME  = 34;
@@ -31,7 +32,6 @@ const int ASAP_ON  = 1500;
 const int ASAP_OFF = 1200;
 
 const unsigned long WARMUP_MS = 60000;
-const unsigned long NOTIF_INTERVAL = 15000;
 const unsigned long POLL_INTERVAL = 1500;
 
 // ====== LEVEL DETEKSI ======
@@ -52,10 +52,8 @@ bool beepState = false;
 int nilaiAsap = 0;
 
 unsigned long waktuMulai = 0;
-unsigned long lastNotif = 0;
 unsigned long lastPoll = 0;
 unsigned long lastBeep = 0;
-unsigned long lastLog = 0;
 
 // ====== MEMBACA SENSOR ASAP ======
 int bacaAsap() {
@@ -93,6 +91,18 @@ Level deteksiKondisi() {
   return AMAN;
 }
 
+// ====== NAMA KONDISI ======
+String namaLevel(Level level) {
+  if (level == AMAN) {
+    return "AMAN";
+  }
+  else if (level == WASPADA) {
+    return "WASPADA";
+  }
+
+  return "BAHAYA";
+}
+
 // ====== KENDALI KIPAS ======
 void setKipas(bool on) {
   if (RELAY_ACTIVE_LOW) {
@@ -110,18 +120,14 @@ void setBuzzer(bool on) {
 
 // ====== OTOMATISASI PERANGKAT ======
 void kontrolPerangkat() {
-  // Kipas otomatis menyala saat kondisi tidak AMAN
   if (kipasAuto) {
     setKipas(levelSekarang != AMAN);
   }
 
-  // Buzzer menyala terus saat BAHAYA
   if (levelSekarang == BAHAYA) {
     beepState = true;
     setBuzzer(true);
   }
-
-  // Buzzer berkala saat WASPADA
   else if (levelSekarang == WASPADA) {
     if (millis() - lastBeep >= 500) {
       lastBeep = millis();
@@ -130,12 +136,124 @@ void kontrolPerangkat() {
 
     setBuzzer(beepState);
   }
-
-  // Semua perangkat peringatan mati saat AMAN
   else {
     beepState = false;
     setBuzzer(false);
   }
+}
+
+// ====== MENGIRIM PESAN TELEGRAM ======
+void kirimTelegram(String pesan) {
+  if (WiFi.status() == WL_CONNECTED) {
+    bot.sendMessage(CHAT_ID, pesan, "");
+  }
+}
+
+// ====== MENAMPILKAN STATUS SISTEM ======
+String buatPesanStatus() {
+  String pesan = "STATUS SISTEM DETEKSI KEBAKARAN\n\n";
+
+  pesan += "Kondisi: ";
+  pesan += namaLevel(levelSekarang);
+
+  pesan += "\nNilai asap: ";
+  pesan += String(nilaiAsap);
+
+  pesan += "\nKipas: ";
+  if (kipasAuto) {
+    pesan += "Mode otomatis";
+  }
+  else {
+    pesan += "Mode manual";
+  }
+
+  pesan += "\nBuzzer: ";
+  pesan += buzzerMute ? "Mute" : "Aktif";
+
+  return pesan;
+}
+
+// ====== MEMPROSES PERINTAH TELEGRAM ======
+void handleNewMessages(int jumlahPesan) {
+  for (int i = 0; i < jumlahPesan; i++) {
+
+    // Hanya menerima perintah dari pemilik Chat ID
+    if (bot.messages[i].chat_id != String(CHAT_ID)) {
+      continue;
+    }
+
+    String pesan = bot.messages[i].text;
+    String jawaban = "";
+
+    if (pesan == "/start") {
+      jawaban =
+        "SISTEM DETEKSI KEBAKARAN\n\n"
+        "Daftar perintah:\n"
+        "/status - Cek kondisi sistem\n"
+        "/kipas_on - Nyalakan kipas\n"
+        "/kipas_off - Matikan kipas\n"
+        "/auto - Aktifkan mode otomatis\n"
+        "/mute - Matikan suara buzzer\n"
+        "/unmute - Aktifkan suara buzzer";
+    }
+
+    else if (pesan == "/status") {
+      jawaban = buatPesanStatus();
+    }
+
+    else if (pesan == "/kipas_on") {
+      kipasAuto = false;
+      setKipas(true);
+      jawaban = "Kipas dinyalakan secara manual.";
+    }
+
+    else if (pesan == "/kipas_off") {
+      kipasAuto = false;
+      setKipas(false);
+      jawaban = "Kipas dimatikan secara manual.";
+    }
+
+    else if (pesan == "/auto") {
+      kipasAuto = true;
+      kontrolPerangkat();
+      jawaban = "Mode kipas otomatis diaktifkan.";
+    }
+
+    else if (pesan == "/mute") {
+      buzzerMute = true;
+      setBuzzer(false);
+      jawaban = "Buzzer berhasil dimatikan suaranya.";
+    }
+
+    else if (pesan == "/unmute") {
+      buzzerMute = false;
+      kontrolPerangkat();
+      jawaban = "Suara buzzer diaktifkan kembali.";
+    }
+
+    else {
+      jawaban = "Perintah tidak dikenal. Ketik /start untuk melihat daftar perintah.";
+    }
+
+    bot.sendMessage(CHAT_ID, jawaban, "");
+  }
+}
+
+// ====== KONEKSI WIFI ======
+void koneksiWiFi() {
+  Serial.print("Menghubungkan ke WiFi");
+
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println();
+  Serial.println("WiFi berhasil terhubung.");
+  Serial.print("IP ESP32: ");
+  Serial.println(WiFi.localIP());
 }
 
 // ====== INISIALISASI ======
@@ -155,6 +273,14 @@ void setup() {
 
   Serial.println("Sistem Deteksi Kebakaran IoT");
   Serial.println("Inisialisasi perangkat selesai.");
+
+  koneksiWiFi();
+
+  client.setInsecure();
+
+  kirimTelegram(
+    "Sistem Deteksi Kebakaran berhasil terhubung ke WiFi."
+  );
 }
 
 // ====== PROGRAM UTAMA ======
@@ -167,22 +293,31 @@ void loop() {
 
   levelSekarang = deteksiKondisi();
 
-  // Mengendalikan kipas dan buzzer
   kontrolPerangkat();
 
   Serial.print("Nilai Asap: ");
   Serial.print(nilaiAsap);
 
   Serial.print(" | Kondisi: ");
+  Serial.println(namaLevel(levelSekarang));
 
-  if (levelSekarang == AMAN) {
-    Serial.println("AMAN");
-  }
-  else if (levelSekarang == WASPADA) {
-    Serial.println("WASPADA");
-  }
-  else {
-    Serial.println("BAHAYA");
+  // Memeriksa pesan Telegram secara berkala
+  if (WiFi.status() == WL_CONNECTED &&
+      millis() - lastPoll >= POLL_INTERVAL) {
+
+    lastPoll = millis();
+
+    int jumlahPesan = bot.getUpdates(
+      bot.last_message_received + 1
+    );
+
+    while (jumlahPesan > 0) {
+      handleNewMessages(jumlahPesan);
+
+      jumlahPesan = bot.getUpdates(
+        bot.last_message_received + 1
+      );
+    }
   }
 
   delay(500);

@@ -41,7 +41,7 @@ enum Level {
   BAHAYA
 };
 
-// ===== VARIABEL SISTEM =====
+// ====== VARIABEL SISTEM ======
 Level levelSekarang = AMAN;
 
 bool asapTinggi = false;
@@ -57,7 +57,7 @@ unsigned long lastPoll = 0;
 unsigned long lastBeep = 0;
 unsigned long lastLog = 0;
 
-// ===== MEMBACA SENSOR ASAP =====
+// ====== MEMBACA SENSOR ASAP ======
 int bacaAsap() {
   long total = 0;
 
@@ -69,16 +69,15 @@ int bacaAsap() {
   return total / 10;
 }
 
-// ===== MENENTUKAN LEVEL DETEKSI =====
+// ====== MENENTUKAN LEVEL DETEKSI ======
 Level deteksiKondisi() {
   bool apiTerdeteksi = (digitalRead(PIN_FLAME) == LOW);
 
   nilaiAsap = bacaAsap();
 
-  // Histeresis sensor MQ-2
   if (nilaiAsap >= ASAP_ON) {
     asapTinggi = true;
-  } 
+  }
   else if (nilaiAsap <= ASAP_OFF) {
     asapTinggi = false;
   }
@@ -94,7 +93,52 @@ Level deteksiKondisi() {
   return AMAN;
 }
 
-// ===== INISIALISASI =====
+// ====== KENDALI KIPAS ======
+void setKipas(bool on) {
+  if (RELAY_ACTIVE_LOW) {
+    digitalWrite(PIN_RELAY, on ? LOW : HIGH);
+  }
+  else {
+    digitalWrite(PIN_RELAY, on ? HIGH : LOW);
+  }
+}
+
+// ====== KENDALI BUZZER ======
+void setBuzzer(bool on) {
+  digitalWrite(PIN_BUZZER, (on && !buzzerMute) ? HIGH : LOW);
+}
+
+// ====== OTOMATISASI PERANGKAT ======
+void kontrolPerangkat() {
+  // Kipas otomatis menyala saat kondisi tidak AMAN
+  if (kipasAuto) {
+    setKipas(levelSekarang != AMAN);
+  }
+
+  // Buzzer menyala terus saat BAHAYA
+  if (levelSekarang == BAHAYA) {
+    beepState = true;
+    setBuzzer(true);
+  }
+
+  // Buzzer berkala saat WASPADA
+  else if (levelSekarang == WASPADA) {
+    if (millis() - lastBeep >= 500) {
+      lastBeep = millis();
+      beepState = !beepState;
+    }
+
+    setBuzzer(beepState);
+  }
+
+  // Semua perangkat peringatan mati saat AMAN
+  else {
+    beepState = false;
+    setBuzzer(false);
+  }
+}
+
+// ====== INISIALISASI ======
 void setup() {
   Serial.begin(115200);
 
@@ -113,7 +157,7 @@ void setup() {
   Serial.println("Inisialisasi perangkat selesai.");
 }
 
-// ===== PROGRAM UTAMA =====
+// ====== PROGRAM UTAMA ======
 void loop() {
   if (millis() - waktuMulai < WARMUP_MS) {
     Serial.println("Sensor MQ-2 sedang pemanasan...");
@@ -123,6 +167,9 @@ void loop() {
 
   levelSekarang = deteksiKondisi();
 
+  // Mengendalikan kipas dan buzzer
+  kontrolPerangkat();
+
   Serial.print("Nilai Asap: ");
   Serial.print(nilaiAsap);
 
@@ -130,10 +177,10 @@ void loop() {
 
   if (levelSekarang == AMAN) {
     Serial.println("AMAN");
-  } 
+  }
   else if (levelSekarang == WASPADA) {
     Serial.println("WASPADA");
-  } 
+  }
   else {
     Serial.println("BAHAYA");
   }

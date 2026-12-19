@@ -26,8 +26,8 @@ const int PIN_BUZZER = 15;
 // ====== PENGATURAN ======
 const bool RELAY_ACTIVE_LOW = true;
 
-const int ASAP_ON  = 1500;
-const int ASAP_OFF = 1200;
+const int ASAP_ON  = 2800;
+const int ASAP_OFF = 2500;
 
 const unsigned long WARMUP_MS = 60000;
 const unsigned long NOTIF_INTERVAL = 15000;

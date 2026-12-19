@@ -41,13 +41,7 @@ enum Level {
   BAHAYA
 };
 
-// ====== OBJEK KONEKSI ======
-WiFiClientSecure client;
-
-// Bot akan diinisialisasi setelah konfigurasi
-// kredensial lokal disiapkan.
-
-// ====== VARIABEL SISTEM ======
+// ===== VARIABEL SISTEM =====
 Level levelSekarang = AMAN;
 
 bool asapTinggi = false;
@@ -57,12 +51,50 @@ bool beepState = false;
 
 int nilaiAsap = 0;
 
+unsigned long waktuMulai = 0;
 unsigned long lastNotif = 0;
 unsigned long lastPoll = 0;
 unsigned long lastBeep = 0;
 unsigned long lastLog = 0;
 
-// ====== INISIALISASI ======
+// ===== MEMBACA SENSOR ASAP =====
+int bacaAsap() {
+  long total = 0;
+
+  for (int i = 0; i < 10; i++) {
+    total += analogRead(PIN_MQ2);
+    delay(2);
+  }
+
+  return total / 10;
+}
+
+// ===== MENENTUKAN LEVEL DETEKSI =====
+Level deteksiKondisi() {
+  bool apiTerdeteksi = (digitalRead(PIN_FLAME) == LOW);
+
+  nilaiAsap = bacaAsap();
+
+  // Histeresis sensor MQ-2
+  if (nilaiAsap >= ASAP_ON) {
+    asapTinggi = true;
+  } 
+  else if (nilaiAsap <= ASAP_OFF) {
+    asapTinggi = false;
+  }
+
+  if (apiTerdeteksi) {
+    return BAHAYA;
+  }
+
+  if (asapTinggi) {
+    return WASPADA;
+  }
+
+  return AMAN;
+}
+
+// ===== INISIALISASI =====
 void setup() {
   Serial.begin(115200);
 
@@ -75,12 +107,36 @@ void setup() {
   digitalWrite(PIN_BUZZER, LOW);
   digitalWrite(PIN_RELAY, RELAY_ACTIVE_LOW ? HIGH : LOW);
 
+  waktuMulai = millis();
+
   Serial.println("Sistem Deteksi Kebakaran IoT");
   Serial.println("Inisialisasi perangkat selesai.");
 }
 
-// ====== PROGRAM UTAMA ======
+// ===== PROGRAM UTAMA =====
 void loop() {
-  // Fitur pembacaan sensor dan deteksi
-  // akan ditambahkan pada tahap berikutnya.
+  if (millis() - waktuMulai < WARMUP_MS) {
+    Serial.println("Sensor MQ-2 sedang pemanasan...");
+    delay(1000);
+    return;
+  }
+
+  levelSekarang = deteksiKondisi();
+
+  Serial.print("Nilai Asap: ");
+  Serial.print(nilaiAsap);
+
+  Serial.print(" | Kondisi: ");
+
+  if (levelSekarang == AMAN) {
+    Serial.println("AMAN");
+  } 
+  else if (levelSekarang == WASPADA) {
+    Serial.println("WASPADA");
+  } 
+  else {
+    Serial.println("BAHAYA");
+  }
+
+  delay(500);
 }
